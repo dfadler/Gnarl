@@ -20,6 +20,7 @@ on:
         type: string
         default: "10"
 
+# concurrency: none — manual measurement runs are independent; a group would drop a queued dispatch.
 permissions:
   contents: read
 
