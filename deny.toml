@@ -2,9 +2,12 @@
 all-features = true
 
 [advisories]
-# fontdue (ticket #19 item 3) parses fonts with ttf-parser, which is unmaintained but has no known
+# RUSTSEC-2026-0192: fontdue (ticket #19 item 3) parses fonts with ttf-parser, which is unmaintained but has no known
 # vulnerability. Replace with skrifa-based text if fontdue does not move off it.
-ignore = ["RUSTSEC-2026-0192"]
+# RUSTSEC-2026-0543: chrono (gnarl-util, gnarl-conf) is unmaintained but has no known
+# vulnerability. Migrating to jiff/time risks changing local-time and strftime behaviour;
+# revisit if a vulnerability is reported.
+ignore = ["RUSTSEC-2026-0192", "RUSTSEC-2026-0543"]
 
 [licenses]
 # Gnarl is GPL-3.0-or-later; only GPL-compatible licences may enter the tree.
