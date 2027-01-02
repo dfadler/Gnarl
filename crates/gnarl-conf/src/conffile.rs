@@ -174,10 +174,16 @@ impl ConfSection {
         self.entry(key).map_or("", |e| e.value.as_str())
     }
     fn print(&self, out: &mut String) {
-        out.push_str(&format!("[{}]\n", self.name));
+        // Deviation D14: keys read before any header are in the unnamed section, which sorts
+        // first and is written without a header (`[]` does not parse).
+        if !self.name.is_empty() {
+            out.push_str(&format!("[{}]\n", self.name));
+        }
         for list in self.entries.values() {
             for e in list {
-                out.push_str(&format!("{}={}\n", e.key, e.value));
+                // Deviation D15: an unindented `#key` would read back as a comment.
+                let indent = if e.key.starts_with('#') { " " } else { "" };
+                out.push_str(&format!("{indent}{}={}\n", e.key, e.value));
             }
         }
         out.push('\n');
@@ -318,5 +324,117 @@ impl ConfFile {
     }
     pub fn invalid_value_error(&self, entry: &ConfEntry) -> ConfError {
         self.entry_error(entry, &format!("invalid '{}' value", entry.key))
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    /// Characters that matter to the grammar, plus non-ASCII and invalid UTF-8.
+    fn atom() -> impl Strategy<Value = Vec<u8>> {
+        let special = prop::sample::select(vec![
+            "[", "]", "=", "#", " ", "\t", "\r", "\x0b", "\x0c", "\0", "\u{a0}", "é", "a", "b",
+        ])
+        .prop_map(|s| s.as_bytes().to_vec());
+        prop_oneof![8 => special, 1 => vec(any::<u8>(), 1..3)]
+    }
+
+    fn word(len: std::ops::Range<usize>) -> impl Strategy<Value = Vec<u8>> {
+        vec(atom(), len).prop_map(|a| a.concat())
+    }
+
+    /// Mostly well-formed lines, so that a good share of files parse.
+    fn line() -> impl Strategy<Value = Vec<u8>> {
+        let name = || {
+            prop::sample::select(vec!["a", "b", " k ", "#k", " #k", "[k", "é"])
+                .prop_map(|s| s.as_bytes().to_vec())
+        };
+        prop_oneof![
+            4 => (name(), word(0..6)).prop_map(|(k, v)| [k, b"=".to_vec(), v].concat()),
+            2 => name().prop_map(|n| [b"[".to_vec(), n, b"]".to_vec()].concat()),
+            1 => word(0..4),
+        ]
+    }
+
+    fn file() -> impl Strategy<Value = Vec<u8>> {
+        // With and without a leading header, so that some keys come before any section.
+        (any::<bool>(), vec(line(), 0..8)).prop_map(|(header, mut lines)| {
+            if header {
+                lines.insert(0, b"[s]".to_vec());
+            }
+            lines.join(&b'\n')
+        })
+    }
+
+    type Model = Vec<(String, Vec<(String, String)>)>;
+
+    /// Section names, keys and values, without file name and line numbers.
+    fn model(conf: &ConfFile) -> Model {
+        conf.sections
+            .values()
+            .flatten()
+            .map(|s| {
+                let entries = s.entries.values().flatten();
+                let entries = entries.map(|e| (e.key.clone(), e.value.clone()));
+                (s.name.clone(), entries.collect())
+            })
+            .collect()
+    }
+
+    fn save_and_reparse(conf: &mut ConfFile) -> Result<ConfFile, ConfError> {
+        let path = std::env::temp_dir().join(format!(
+            "gnarl-prop-{}-{:?}.conf",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        conf.save(path.to_str().unwrap())?;
+        let data = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let mut again = ConfFile::new();
+        again.parse(&data)?;
+        Ok(again)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: 2048,
+            // Many generated files contain an unparsable line.
+            max_global_rejects: 1_000_000,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn parse_never_panics(data in vec(any::<u8>(), 0..64)) {
+            let _ = ConfFile::new().parse(&data);
+        }
+
+        #[test]
+        fn parse_save_parse_keeps_sections_keys_and_values(data in file()) {
+            let mut conf = ConfFile::new();
+            prop_assume!(conf.parse(&data).is_ok());
+            let again = save_and_reparse(&mut conf);
+            prop_assert!(again.is_ok(), "{again:?}");
+            prop_assert_eq!(model(&again.unwrap()), model(&conf));
+        }
+    }
+
+    fn round_trips(data: &[u8]) {
+        let mut conf = ConfFile::new();
+        conf.parse(data).unwrap();
+        let again = save_and_reparse(&mut conf).unwrap();
+        assert_eq!(model(&again), model(&conf));
+    }
+
+    #[test]
+    fn deviation_d14_keys_before_a_header_survive_save() {
+        round_trips(b"a=1\n[s]\nb=2\n");
+    }
+
+    #[test]
+    fn deviation_d15_indented_hash_key_survives_save() {
+        round_trips(b"[s]\n #a=1\n");
     }
 }

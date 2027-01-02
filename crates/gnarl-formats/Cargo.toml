@@ -15,3 +15,6 @@ include = ["LICENSE", "src/**", "README.md"]
 [dependencies]
 gnarl-util.workspace = true
 roxmltree.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

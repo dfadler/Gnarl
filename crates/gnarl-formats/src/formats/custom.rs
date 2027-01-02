@@ -9,11 +9,37 @@ use gnarl_util::cstr::atoll;
 use gnarl_util::math::Vec3;
 use gnarl_util::regex::Regex;
 use gnarl_util::timeparse::parse_date_time;
+use std::io::Write;
 use std::sync::{Arc, LazyLock};
 
 static CUSTOM_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::must(r"^(?:\xEF\xBB\xBF)?([^|]+)\|([^|]*)\|([ADM]?)\|([^|]+)(?:\|#?([a-fA-F0-9]{6}))?")
 });
+
+/// The `--output-custom-log` lines for one commit, one per file. Colours are not written.
+/// The format has no escaping, so what the parser would reject is replaced: `|` in a name
+/// becomes `¦` (deviation D16), and an action other than `A` or `D` becomes `M`, which is how
+/// the simulation treats it (deviation D17).
+pub fn write_commit(out: &mut impl Write, commit: &RCommit) -> std::io::Result<()> {
+    for file in &commit.files {
+        let action = match file.action.as_str() {
+            a @ ("A" | "D") => a,
+            _ => "M",
+        };
+        write!(out, "{}|", commit.timestamp)?;
+        out.write_all(&without_pipes(&commit.username))?;
+        write!(out, "|{action}|")?;
+        out.write_all(&without_pipes(file.filename.as_bytes()))?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+fn without_pipes(name: &[u8]) -> Vec<u8> {
+    name.split(|&b| b == b'|')
+        .collect::<Vec<_>>()
+        .join("¦".as_bytes())
+}
 
 pub struct CustomLog {
     base: CommitLogBase,
@@ -185,5 +211,103 @@ mod tests {
         assert_eq!(cs[0].timestamp, 1635724800);
         assert_eq!(cs[1].timestamp, 1635748319);
         assert!(!log(b"2021-13|bob|A|a\n").check_format());
+    }
+
+    mod proptests {
+        use super::*;
+        use crate::commit::RCommitFile;
+        use proptest::collection::vec;
+        use proptest::prelude::*;
+
+        /// (timestamp, username, action, filename) of every file, ignoring commit grouping.
+        type Entries = Vec<(i64, Vec<u8>, String, String)>;
+
+        fn entries(commits: &[RCommit]) -> Entries {
+            commits
+                .iter()
+                .flat_map(|c| {
+                    c.files.iter().map(|f| {
+                        let user = c.username.clone();
+                        (c.timestamp, user, f.action.clone(), f.filename.clone())
+                    })
+                })
+                .collect()
+        }
+
+        fn write_and_parse(written: &[RCommit]) -> Entries {
+            let mut out = Vec::new();
+            for c in written {
+                write_commit(&mut out, c).unwrap();
+            }
+            entries(&commits(&out))
+        }
+
+        fn commit(timestamp: i64, user: &str, action: &str, filename: &str) -> RCommit {
+            RCommit {
+                timestamp,
+                username: user.as_bytes().to_vec(),
+                files: vec![RCommitFile::new(filename.as_bytes(), action, [1.0; 3])],
+            }
+        }
+
+        /// Any text without newline or NUL (they end a line or the log), with extra weight on
+        /// the separator.
+        const TEXT: &str = "([^\n\0]|[| /\r#.\\-]){0,8}";
+
+        fn any_commit() -> impl Strategy<Value = RCommit> {
+            // Small pools so that neighbouring commits often share a timestamp or user.
+            let time = prop_oneof![3 => 0..2i64, 1 => any::<i64>()];
+            let user = prop_oneof![
+                3 => prop::sample::select(vec!["", "bob", "Unknown"]).prop_map(String::from),
+                1 => TEXT,
+            ];
+            // A trailing `\r` is read as part of a CRLF line ending.
+            let name = TEXT.prop_map(|n| n.trim_end_matches('\r').to_string());
+            let file = (prop::sample::select(vec!["A", "D", "M", "R", "T"]), name)
+                .prop_map(|(a, n)| RCommitFile::new(n.as_bytes(), a, [1.0; 3]));
+            (time, user, vec(file, 1..4)).prop_map(|(timestamp, user, files)| RCommit {
+                timestamp,
+                username: user.into_bytes(),
+                files,
+            })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(1024))]
+
+            #[test]
+            fn written_commits_parse_back(written in vec(any_commit(), 1..6)) {
+                let mut expected = entries(&written);
+                // The writer replaces what the format cannot hold; the parser names an
+                // empty user.
+                for e in &mut expected {
+                    e.1 = String::from_utf8(e.1.clone()).unwrap().replace('|', "¦").into_bytes();
+                    e.3 = e.3.replace('|', "¦");
+                    if e.2 != "A" && e.2 != "D" {
+                        e.2 = "M".to_string();
+                    }
+                    if e.1.is_empty() {
+                        e.1 = b"Unknown".to_vec();
+                    }
+                }
+                prop_assert_eq!(write_and_parse(&written), expected);
+            }
+        }
+
+        /// Writes a good commit then `c`, and returns what the parser reads back for `c`.
+        fn read_back(c: RCommit) -> (i64, Vec<u8>, String, String) {
+            write_and_parse(&[commit(1, "a", "A", "first"), c]).remove(1)
+        }
+
+        #[test]
+        fn deviation_d16_pipe_in_a_name_is_replaced() {
+            let read = read_back(commit(2, "a|b", "A", "c|d"));
+            assert_eq!(read, (2, "a¦b".into(), "A".into(), "/c¦d".into()));
+        }
+
+        #[test]
+        fn deviation_d17_other_actions_are_written_as_modify() {
+            assert_eq!(read_back(commit(2, "bob", "R", "f")).2, "M");
+        }
     }
 }
