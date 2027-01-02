@@ -11,7 +11,7 @@ use gnarl_conf::settings::{
     import_all_gource_settings, import_display_settings, DebugOptions, DisplaySettings,
     GourceSettings, PrngMode,
 };
-use gnarl_formats::formats::{bzr, cvs2cl, cvs_exp, git, hg, svn};
+use gnarl_formats::formats::{bzr, custom, cvs2cl, cvs_exp, git, hg, svn};
 use gnarl_formats::{fetch_log, LogSettings, RCommit};
 use gnarl_sim::{DumpOptions, Sim, SimSettings};
 use gnarl_util::prng::{parse_script, PrngMode as SimPrngMode, SimRng};
@@ -170,11 +170,7 @@ fn write_custom_log(path: &str, output_file: &str, settings: LogSettings) {
             }
             continue;
         }
-        for cf in &commit.files {
-            let _ = write!(out, "{}|", commit.timestamp);
-            let _ = out.write_all(&commit.username);
-            let _ = writeln!(out, "|{}|{}", cf.action, cf.filename);
-        }
+        let _ = custom::write_commit(&mut out, &commit);
     }
     let _ = out.flush();
 }

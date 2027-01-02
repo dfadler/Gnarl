@@ -142,3 +142,39 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(b"\xC0\xAF"), "\u{FFFD}\u{FFFD}"); // the difference
     }
 }
+
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    /// Uniform random bytes almost never form multi-byte sequences, so splice real characters,
+    /// truncated characters and stray lead / continuation bytes together.
+    fn bytes() -> impl Strategy<Value = Vec<u8>> {
+        let ch = any::<char>().prop_map(|c| c.to_string().into_bytes());
+        let cut = (any::<char>(), 1..4usize).prop_map(|(c, n)| {
+            let b = c.to_string().into_bytes();
+            b[..n.min(b.len())].to_vec()
+        });
+        let stray = vec(0x80..=0xffu8, 1..5);
+        let chunk = prop_oneof![ch, cut, stray, vec(any::<u8>(), 0..4)];
+        vec(chunk, 0..8).prop_map(|c| c.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2048))]
+
+        #[test]
+        fn output_is_valid_utf8_and_stable(b in bytes()) {
+            let once = replace_invalid(&b);
+            prop_assert!(std::str::from_utf8(&once).is_ok(), "{once:?}");
+            prop_assert_eq!(replace_invalid(&once), once);
+        }
+
+        #[test]
+        fn valid_input_is_unchanged(s in any::<String>()) {
+            prop_assert_eq!(replace_invalid(s.as_bytes()), s.into_bytes());
+        }
+    }
+}
