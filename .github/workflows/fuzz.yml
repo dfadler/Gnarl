@@ -1,0 +1,45 @@
+# A short fuzz run of the log parsers and date parsing (fuzz/). Reproduce a failure by saving the
+# input libFuzzer prints and running `cargo fuzz run <target> <file>`.
+name: fuzz
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    # cargo-fuzz install and build, then seven targets one after another.
+    timeout-minutes: 30
+    env:
+      # cargo-fuzz needs nightly; pinned so a run is reproducible.
+      FUZZ_TOOLCHAIN: nightly-2026-12-01
+      CARGO_FUZZ_VERSION: 0.13.2
+      FUZZ_SECONDS: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Replay seeds on stable (also fails if fuzz/Cargo.lock is stale)
+        run: cargo test --locked --manifest-path fuzz/Cargo.toml
+      - run: |
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      - name: Fuzz
+        run: |
+          for target in $(cargo "+$FUZZ_TOOLCHAIN" fuzz list); do
+            mkdir -p "fuzz/corpus/$target"
+            cargo "+$FUZZ_TOOLCHAIN" fuzz run "$target" "fuzz/corpus/$target" "fuzz/seeds/$target" \
+              -- -max_total_time="$FUZZ_SECONDS" -timeout=10
+          done

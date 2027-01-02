@@ -1,0 +1,69 @@
+# Fuzz targets for the log parsers and date parsing. Its own workspace, so `cargo xtask ci` and
+# `cargo publish` never see it. `cargo test` here replays seeds/ on stable; `cargo fuzz run <target>`
+# (nightly + cargo-fuzz, versions in .github/workflows/fuzz.yml) does the fuzzing.
+[package]
+name = "gnarl-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+chrono = { version = "0.4", default-features = false }
+gnarl-formats = { path = "../crates/gnarl-formats" }
+gnarl-util = { path = "../crates/gnarl-util" }
+
+[workspace]
+
+[[bin]]
+name = "custom"
+path = "fuzz_targets/custom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git"
+path = "fuzz_targets/git.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apache"
+path = "fuzz_targets/apache.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hg"
+path = "fuzz_targets/hg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svn"
+path = "fuzz_targets/svn.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cvs_exp"
+path = "fuzz_targets/cvs_exp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timeparse"
+path = "fuzz_targets/timeparse.rs"
+test = false
+doc = false
+bench = false
